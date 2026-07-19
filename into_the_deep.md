@@ -5358,7 +5358,7 @@ const m = Process.findModuleByName("IOUSBLib");
 const syms = m.enumerateSymbols();
  
 for (let i = 0; i < syms.length; i++) {
-    if ((syms[i].name.indexOf("ReadPipe") !== -1 || syms[i].name.indexOf("WritePipe") !== -1) && syms[i].name.indexOf("interface") === -1) {
+    if ((syms[i].name.indexOf("WritePipe") !== -1) && syms[i].name.indexOf("interface") === -1) {
  
         var addr = syms[i].address;
 
@@ -5398,3 +5398,12 @@ usb_traffic_1024.txt
 This is probably naive but I'm going to try to write a PyUSB program that just sends the exact same write packets that my phone sent, maybe it'll work?
 
 stream.py
+
+`ssh -L 27042:localhost:27042 mobile@PHONE_IP_ADDRESS` to forward frida port
+
+Note: command to switch cameras is
+```
+0x10105cce0 IOUSBLib!IOUSBInterfaceClass::WritePipeAsync(unsigned char, void*, unsigned int, unsigned int, unsigned int, void (*)(void*, int, void*), void*)
+            0  1  2  3  4  5  6  7  8  9  A  B  C  D  E  F  0123456789ABCDEF
+e8f860000  bb aa 0b 03 00 01 08 00                          ........
+```
