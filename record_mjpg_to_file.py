@@ -7,53 +7,75 @@ from datetime import datetime
 import av
 
 INPUT_URL = "http://IP:11420"
-OUTPUT_FILE = datetime.now().strftime("%Y-%m-%d_%H-%M-%S.mp4")
+
+# One hour in microseconds
+SEGMENT_DURATION_US = 60 * 60 * 1_000_000
 
 # High-resolution time base (microseconds)
 TIME_BASE = Fraction(1, 1_000_000)
 
 
-def main():
-    # Open MJPEG stream
-    input_container = av.open(INPUT_URL)
+def create_output(video_stream):
+    filename = datetime.now().strftime("%Y-%m-%d_%H-%M-%S.mp4")
 
-    video_stream = next(s for s in input_container.streams if s.type == "video")
+    container = av.open(filename, mode="w")
 
-    # Output container
-    output_container = av.open(OUTPUT_FILE, mode="w")
+    stream = container.add_stream("libx265")
 
-    out_stream = output_container.add_stream("libx265")
+    stream.width = video_stream.codec_context.width
+    stream.height = video_stream.codec_context.height
+    stream.pix_fmt = "yuv420p"
 
-    # Copy source properties
-    out_stream.width = video_stream.codec_context.width
-    out_stream.height = video_stream.codec_context.height
-    out_stream.pix_fmt = "yuv420p"
+    stream.time_base = TIME_BASE
+    stream.codec_context.time_base = TIME_BASE
 
-    # Variable frame rate
-    out_stream.time_base = TIME_BASE
-    out_stream.codec_context.time_base = TIME_BASE
-
-    # Encoder tuning
-    out_stream.options = {
+    stream.options = {
         "preset": "medium",
         "crf": "23",
     }
 
-    start_time = None
+    return container, stream
+
+
+def close_output(container, stream):
+    # Flush encoder
+    for packet in stream.encode():
+        container.mux(packet)
+
+    container.close()
+
+
+def main():
+    input_container = av.open(INPUT_URL)
+
+    video_stream = next(
+        s for s in input_container.streams if s.type == "video"
+    )
+
+    output_container, out_stream = create_output(video_stream)
+
+    segment_start = None
 
     try:
         for packet in input_container.demux(video_stream):
             for frame in packet.decode():
 
-                # Timestamp when the frame finished arriving/decoding.
                 now = time.monotonic_ns()
 
-                if start_time is None:
-                    start_time = now
+                if segment_start is None:
+                    segment_start = now
 
-                elapsed_us = (now - start_time) // 1000
+                elapsed_us = (now - segment_start) // 1000
 
-                # Convert to encoder pixel format.
+                # Rotate file every hour
+                if elapsed_us >= SEGMENT_DURATION_US:
+                    close_output(output_container, out_stream)
+
+                    output_container, out_stream = create_output(video_stream)
+
+                    segment_start = now
+                    elapsed_us = 0
+
                 frame = frame.reformat(
                     width=out_stream.width,
                     height=out_stream.height,
@@ -63,15 +85,11 @@ def main():
                 frame.time_base = TIME_BASE
                 frame.pts = int(elapsed_us)
 
-                for packet in out_stream.encode(frame):
-                    output_container.mux(packet)
+                for out_packet in out_stream.encode(frame):
+                    output_container.mux(out_packet)
 
     finally:
-        # Flush encoder
-        for packet in out_stream.encode():
-            output_container.mux(packet)
-
-        output_container.close()
+        close_output(output_container, out_stream)
         input_container.close()
 
 
