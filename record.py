@@ -9,6 +9,12 @@ import av
 from fractions import Fraction
 from datetime import datetime
 
+import socket, threading
+# --- Configuration ---
+HOST = '0.0.0.0'      # Listen on all network interfaces
+PORT = 11420           # Target port for streaming
+BOUNDARY = 'frame'    # Multipart boundary delimiter
+
 VID = 0x3301
 PID = 0x200a
 
@@ -131,6 +137,77 @@ stream.codec_context.time_base = Fraction(1, 1000)
 
 start = time.time()
 
+
+server_socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+server_socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+server_socket.bind((HOST, PORT))
+server_socket.listen(5)
+
+frame_avail = False
+latest_frame = None
+
+def server_thread():
+    while True:
+        # Wait for a browser/client connection
+        client_socket, client_addr = server_socket.accept()
+        print(f"Connection accepted from: {client_addr}")
+        
+        try:
+            # 1. Read incoming request data (browser handshake)
+            request = client_socket.recv(1024).decode('utf-8')
+            if not request:
+                continue
+
+            # 2. Send the essential MJPEG HTTP container headers
+            http_header = (
+                "HTTP/1.1 200 OK\r\n"
+                "Connection: close\r\n"
+                "Max-Age: 0\r\n"
+                "Expires: 0\r\n"
+                "Cache-Control: no-store, no-cache, must-revalidate, pre-check=0, post-check=0, max-age=0\r\n"
+                "Pragma: no-cache\r\n"
+                f"Content-Type: multipart/x-mixed-replace; boundary={BOUNDARY}\r\n"
+                "\r\n"
+            )
+            client_socket.sendall(http_header.encode('utf-8'))
+
+            # 3. Stream frames continuously to the active client
+            while True:
+                while not frame_avail:
+                    time.sleep(0.001)
+
+                # Downscale or optimize resolution if network bandwidth is limited
+                # frame = cv2.resize(frame, (640, 480))
+
+                jpeg_bytes = latest_frame
+
+                # 4. Construct the frame header with length tracking
+                frame_header = (
+                    f"--{BOUNDARY}\r\n"
+                    "Content-Type: image/jpeg\r\n"
+                    f"Content-Length: {len(jpeg_bytes)}\r\n"
+                    "\r\n"
+                )
+
+                # 5. Push headers and payload through the TCP socket pipe
+                client_socket.sendall(frame_header.encode('utf-8'))
+                client_socket.sendall(jpeg_bytes)
+                client_socket.sendall(b"\r\n")
+
+                # Regulate frame rate (~30 FPS) to maintain stability
+                time.sleep(0.01)
+
+        except (ConnectionResetError, BrokenPipeError):
+            print(f"Client {client_addr} disconnected.")
+        finally:
+            client_socket.close()
+
+t = threading.Thread(target=server_thread)
+t.start()
+
+
+
+
 while True:
     try:
         data = read_once(1000)
@@ -157,6 +234,9 @@ while True:
                     # if cv2.waitKey(1) == ord('s'):
                     #     print("Hi")
                     #     send(bytes.fromhex("bb aa 0b 03 00 01 08 00")) # switch camera
+
+                    latest_frame = jpg
+                    frame_avail = True
 
                     # Convert the numpy array to a PyAV VideoFrame
                     frame = av.VideoFrame.from_ndarray(i, format="bgr24")
